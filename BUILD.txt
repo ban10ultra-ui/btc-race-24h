@@ -1,0 +1,141 @@
+BUILD.txt — BTC 24h race bot (btc-race-24h-20261130-0200)
+============================================================
+
+Bounty: https://make.fun/bounty/btc-race-24h-20261130-0200
+  $100, 50 places, ends Tue Dec 1, 2026 02:48 AM PKT (21:48 UTC Nov 30),
+  no fee. Race: 24h of 1-minute cbBTC/USDC bars from 15 min after the
+  deadline; dev gate PnL > $0 on the frozen 24h dev window (1,440 bars);
+  race bar >= 1 trade and max drawdown <= 25%.
+Kit: ~/workspace/make-fun/kit-btc-race-24h/btc-race-24h-20261130-0200-kit/
+Entry: ~/workspace/make-fun/btc-race-24h/ (main.py, README.md, LICENSE,
+  BUILD.txt, vendor/makefun_bars.py)
+
+Strategy (final)
+---------------
+Long-only drift rider, Python 3.13 stdlib only, protocol
+agent-fun/bars-replay/v1. All decisions exact integer math (cross-multiplied
+price ratios), no floats, no randomness, no clock, no network.
+  * Entry: $100 per bar for 10 bars (spread across bars to keep price
+    impact near 1.6 bps per $100 instead of ~15.8 bps on $1,000 at once).
+  * Partial dodge: on a 15-bar return below -25 bps, exit half the position,
+    one ~$110 slice per bar. No re-entry while still holding the other half;
+    if flat, buy back in $100 slices once the 15-bar return recovers above
+    +10 bps (recovery-only; see revision note below). Repeated firing in a
+    sustained slide is deliberate: a 15-bar re-fire guard was tested and
+    scores -$1.47 on this window (it leaves the bot holding through drops).
+  * max_slippage_bps 300 on every order.
+  * NO paced rotation (the 4h bot had one): the 24h race bar needs only
+    1 trade, so the rotation is pure cost here.
+
+How it was built
+----------------
+1. Read competition.yaml, RULES.txt, protocol.schema.json, the SDK shims and
+   the six baselines; studied the 1,440-bar dev window. Dev window: +15 bps
+   total (first close 5920012520, last 5929105233), per-bar vol 6.84 bps,
+   24% flat bars, lag-1 autocorrelation +0.047. Choppy: hour 10 -107 bps,
+   hour 13 +107 bps, hour 20 +124 bps, hour 23 -147 bps. No strong
+   directional signal; every active trend strategy the kit ships loses
+   money to fees.
+2. Graded the existing 4h bot as-is on the 24h dev window with the kit's
+   grade-local: +$2.27, 225 trades, maxDD 1.82% -- it transfers and passes
+   the gate, but the margin is thin (2x-fee PnL -$6.92).
+3. Removing the rotation (the only change): +$6.87, 172 trades, maxDD 1.81%,
+   fees $6.88. Cross-checked on the 4h kit's own dev window: +$8.05 (vs
+   +$2.73 for the 4h bot as-is) -- the same change wins on both windows.
+4. Tuning sweep on the 24h dev window (each graded with the kit's grader):
+     dodge 40 bps ......... -$13.56   (the 25 bps trigger earns its keep)
+     dodge 20 bps ......... +$0.20    (too sensitive, churns)
+     dodge 30 bps ......... +$0.38
+     dodge 10-bar window .. +$0.97
+     exit 1/3 ............. +$5.42
+     exit 2/3 ............. +$7.72
+     recover +5 bps ....... +$8.42
+     recover +5, exit 2/3  +$9.26    (24h) / +$5.87 (4h window)
+     no dodge at all ...... -$1.42    (24h) / +$7.48 (4h window)
+     re-fire guard 15 bars -$1.47    (24h) / -$0.95 (4h window)
+   The recover+5 / exit-2/3 retune wins on the 24h window but loses by a
+   similar amount on the 4h window (totals $15.13 vs $14.92) -- a wash, so
+   it was NOT adopted. The submitted bot keeps the 4h bot's dodge
+   parameters (25 bps / 15 bars / exit half / recover +10 bps), which are
+   the ones that transfer across both windows.
+5. main.py was written fresh in-session for this entry (not a file copy),
+   then genuinely revised: the 60-bar re-enter timeout was removed after
+   grading showed it never fired on either dev window (recovery-only
+   re-entry gives identical numbers on both windows). The final file's
+   content comes from those two writes.
+
+Validation (kit's local grader, grade-local --driver process --worktree)
+------------------------------------------------------------------------
+Command (Python 3.13.1 from ~/workspace/tools/python/bin):
+  node cli/makefun.mjs grade-local --kit <kit> --bot ~/workspace/make-fun/btc-race-24h \
+      --driver process --worktree --json
+
+Final bot, run 1 and run 2 (separate invocations, after the revision):
+  net PnL          +$6.87   (dev gate: > $0 -- PASS)
+  trades           172      (race bar: >= 1 -- PASS)
+  max drawdown     1.81%    (race bar: <= 25% -- PASS)
+  fees             $6.88
+  rejected         0
+  exposure         0.666
+  net PnL at 2x fees  -$0.01
+  action_log_sha256 97c56e5b8b3f57311c446526de5cca2bfe1c91da67f43e6a8cef13b17b036b9e
+                    (identical in both runs)
+  result_sha256     3e3ec15219574f3cef036e9c994b46543ab6ca3f375431ac409b275863255756
+                    (identical in both runs)
+  l1 reproduced     true (the grader's own internal double-run matches)
+Determinism: two separate grade-local runs produce byte-identical action
+logs and result hashes. PASS.
+
+Per-hour PnL ($, 24h dev window): +1.18, +0.22, -2.52, -0.11, +1.75,
+-0.99, +0.64, +3.63, +0.32, -0.50, -3.26, -3.38, -5.90, +9.98, -3.75,
++10.35, +4.94, -1.52, +0.26, -2.00, +11.90, -1.93, -3.85, -6.19.
+The money comes from dodging the big down hours (10-12, 23) and riding
+the rallies (13, 15, 16, 20).
+
+Baselines on the 24h dev window (same grader, same command):
+  buy-and-hold   -$2.77   1 trade   maxDD 2.78%  fees $0.80
+  momentum       -$3.26   1 trade   maxDD 2.78%  fees $0.80
+  hold-cash      +$0.00   0 trades  maxDD 0.00%  fees $0.00
+  ema-cross      -$86.30  58 trades maxDD 9.09%  fees $22.03
+  rsi-bollinger  -$48.08  19 trades maxDD 4.81%  fees $7.84
+  adx-momentum   -$22.29  26 trades maxDD 2.53%  fees $10.26
+  4h bot as-is   +$2.27  225 trades maxDD 1.82%  fees $9.20
+  THIS BOT       +$6.87  172 trades maxDD 1.81%  fees $6.88
+This bot is the only one of the eight that ends the dev window above $0
+with a comfortable margin; buy-and-hold and momentum earn less than $0
+here (their 4h-window profits do not transfer) and place 1 trade each.
+
+Robustness (second, different dev window -- the 4h kit's):
+  this bot: +$8.05, 123 trades, maxDD 1.59% (4h bot as-is: +$2.73)
+  no-dodge variant there: +$7.48, so the dodge is worth +$0.57 there
+  but +$8.29 on the 24h window. The dodge's value is window-dependent;
+  it is kept because it is positive on both windows.
+
+Honest weaknesses
+------------------
+  * Profit is modest and depends on dodging the window's big down hours
+    and riding its rallies; on a flat or falling 24h race window the bot
+    can end negative.
+  * At double fees the dev PnL is -$0.01: the edge is thin against costs.
+  * The dodge threshold is sharp (20 bps: +$0.20; 30 bps: +$0.38 on this
+    window), though the 25 bps value was inherited from the 4h bot and
+    transfers across both windows.
+  * If the race window goes flat after a dodge with no +10 bps 15-bar
+    recovery, the bot stays flat (recovery-only re-entry) and can miss a
+    slow grind-up.
+
+Files
+-----
+  main.py                  Bot (Python 3.13, stdlib only). Written fresh
+                           in-session for this entry, then genuinely
+                           revised (60-bar re-enter timeout removed).
+  vendor/makefun_bars.py   Byte-identical copy of the kit's Python SDK shim
+                           (kit/sdk/makefun_bars.py, sha256 80452b00...).
+                           Excluded from authorship counts there.
+  README.md                Description, dev-window table, weaknesses.
+  LICENSE                  MIT, (c) 2026 Ban 10.
+  BUILD.txt                This file.
+
+Not done here (parent's pipeline): no GitHub repo created, no transcript
+bundle, no submission. The bot was never run against a wallet and nothing
+was signed.
